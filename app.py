@@ -1,0 +1,546 @@
+import base64
+import html
+import io
+from pathlib import Path
+import warnings
+
+import folium
+from folium.plugins import MousePosition
+import geopandas as gpd
+import h5py
+import matplotlib
+import matplotlib.colors as mcolors
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from PIL import Image
+import streamlit as st
+import streamlit.components.v1 as components
+
+matplotlib.use("Agg")
+
+BASE_DIR = Path(__file__).resolve().parent
+COASTLINE_PATH = BASE_DIR / "Areas Lines Points" / "coastline.gpkg"
+FACILITIES_PATH = BASE_DIR / "Areas Lines Points" / "gulf_facilities.gpkg"
+CMEMS_MOD_PATH = BASE_DIR / "Calculation Data" / "cmems_mod_50frame.nc"
+
+BASEMAPS = {
+    "CartoDB Positron (Light)": {
+        "tiles": "CartoDB positron",
+        "attr": "CartoDB",
+    },
+    "CartoDB Dark Matter": {
+        "tiles": "CartoDB dark_matter",
+        "attr": "CartoDB",
+    },
+    "OpenStreetMap": {
+        "tiles": "OpenStreetMap",
+        "attr": "OpenStreetMap",
+    },
+    "Esri Satellite": {
+        "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        "attr": "Esri",
+    },
+}
+
+VARIABLE_OPTIONS = {
+    "None (Base map, coastline & facilities only)": None,
+    "Currents (Speed & Direction: uo + vo)": "currents",
+    "Temperature (thetao)": "thetao",
+    "Salinity (so)": "so",
+    "Sea Surface Height (zos)": "zos",
+    "Eastward Velocity (uo)": "uo",
+    "Northward Velocity (vo)": "vo",
+}
+
+VARIABLE_META = {
+    "currents": {
+        "label": "Surface Current Speed",
+        "units": "m/s",
+        "cmap": "turbo",
+    },
+    "thetao": {
+        "label": "Sea Surface Temperature (thetao)",
+        "units": "°C",
+        "cmap": "turbo",
+    },
+    "so": {
+        "label": "Sea Surface Salinity (so)",
+        "units": "PSU (1e-3)",
+        "cmap": "viridis",
+    },
+    "zos": {
+        "label": "Sea Surface Height (zos)",
+        "units": "m",
+        "cmap": "RdBu_r",
+    },
+    "uo": {
+        "label": "Eastward Current Velocity (uo)",
+        "units": "m/s",
+        "cmap": "coolwarm",
+    },
+    "vo": {
+        "label": "Northward Current Velocity (vo)",
+        "units": "m/s",
+        "cmap": "coolwarm",
+    },
+}
+
+
+@st.cache_data(show_spinner=False)
+def load_coastline_geojson(path_str: str) -> str:
+    """Load coastline GeoPackage and simplify slightly for responsive web rendering."""
+    gdf = gpd.read_file(path_str)
+    if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
+        gdf = gdf.to_crs(epsg=4326)
+    gdf = gdf.copy()
+    gdf["geometry"] = gdf.geometry.simplify(0.0005, preserve_topology=True)
+    return gdf.to_json()
+
+
+@st.cache_data(show_spinner=False)
+def load_facilities(path_str: str) -> pd.DataFrame:
+    """Load facility points and metadata from GeoPackage."""
+    gdf = gpd.read_file(path_str)
+    if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
+        gdf = gdf.to_crs(epsg=4326)
+    df = gdf.drop(columns="geometry").copy()
+    df["lon"] = gdf.geometry.x
+    df["lat"] = gdf.geometry.y
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def load_cmems_grid(path_str: str) -> dict:
+    """Read coordinate axes and timestamps from the CMEMS-MOD NetCDF4 file."""
+    with h5py.File(path_str, "r") as f:
+        lat = f["latitude"][:].astype(np.float64)
+        lon = f["longitude"][:].astype(np.float64)
+        hours = f["time"][:].astype(np.float64)
+        depth = float(f["depth"][0]) if "depth" in f else 0.494
+    timestamps = pd.Timestamp("1950-01-01") + pd.to_timedelta(hours, unit="h")
+    return {
+        "lat": lat,
+        "lon": lon,
+        "timestamps": [ts.strftime("%Y-%m-%d %H:%M UTC") for ts in timestamps],
+        "depth": depth,
+    }
+
+
+def _clean_field(arr: np.ndarray) -> np.ndarray:
+    """Mask NetCDF fill values (e.g., 9.96921e+36) as NaN."""
+    out = arr.astype(np.float32, copy=True)
+    out[(~np.isfinite(out)) | (np.abs(out) > 1e20)] = np.nan
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def load_cmems_field(
+    path_str: str,
+    var_key: str,
+    time_mode: str,
+    frame_idx: int,
+) -> dict:
+    """Load a single CMEMS-MOD variable (or current speed + uo/vo) for one frame or mean."""
+    with h5py.File(path_str, "r") as f:
+        if var_key == "currents":
+            if time_mode == "50-Frame Mean":
+                uo = _clean_field(f["uo"][:, 0, :, :])
+                vo = _clean_field(f["vo"][:, 0, :, :])
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=RuntimeWarning)
+                    uo_2d = np.nanmean(uo, axis=0)
+                    vo_2d = np.nanmean(vo, axis=0)
+            else:
+                uo_2d = _clean_field(f["uo"][frame_idx, 0, :, :])
+                vo_2d = _clean_field(f["vo"][frame_idx, 0, :, :])
+            field = np.hypot(uo_2d, vo_2d)
+            return {"field": field, "uo": uo_2d, "vo": vo_2d}
+
+        if time_mode == "50-Frame Mean":
+            cube = _clean_field(f[var_key][:, 0, :, :])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=RuntimeWarning)
+                field = np.nanmean(cube, axis=0)
+        else:
+            field = _clean_field(f[var_key][frame_idx, 0, :, :])
+        return {"field": field, "uo": None, "vo": None}
+
+
+def _lat_to_mercator_y(lat_deg: np.ndarray) -> np.ndarray:
+    rad = np.radians(np.clip(lat_deg, -85.0, 85.0))
+    return np.log(np.tan(np.pi / 4.0 + rad / 2.0))
+
+
+def _mercator_y_to_lat(y: np.ndarray) -> np.ndarray:
+    return np.degrees(2.0 * np.arctan(np.exp(y)) - np.pi / 2.0)
+
+
+def render_mercator_overlay(
+    field: np.ndarray,
+    lat: np.ndarray,
+    lon: np.ndarray,
+    cmap_name: str,
+    vmin: float,
+    vmax: float,
+    opacity: float,
+) -> tuple:
+    """
+    Rasterize a regular lat/lon grid into an RGBA PNG aligned with Web Mercator.
+    Returns (data_uri, [[south, west], [north, east]]).
+    """
+    dlat = float(np.median(np.diff(lat)))
+    dlon = float(np.median(np.diff(lon)))
+    south = float(lat[0]) - dlat / 2.0
+    north = float(lat[-1]) + dlat / 2.0
+    west = float(lon[0]) - dlon / 2.0
+    east = float(lon[-1]) + dlon / 2.0
+
+    # Upsample 4x along a uniform Web Mercator y-axis so coastal cells stay sharp
+    # and match Leaflet's Mercator tile projection without north-south drift.
+    out_h = len(lat) * 4
+    out_w = len(lon) * 4
+    y_north = float(_lat_to_mercator_y(np.array([north]))[0])
+    y_south = float(_lat_to_mercator_y(np.array([south]))[0])
+    y_grid = np.linspace(y_north, y_south, out_h)
+    lat_merc = _mercator_y_to_lat(y_grid)
+    lon_grid = np.linspace(west + dlon / 8.0, east - dlon / 8.0, out_w)
+
+    lat_idx = np.clip(np.searchsorted(lat - dlat / 2.0, lat_merc) - 1, 0, len(lat) - 1)
+    lon_idx = np.clip(np.searchsorted(lon - dlon / 2.0, lon_grid) - 1, 0, len(lon) - 1)
+    sampled = field[np.ix_(lat_idx, lon_idx)]
+
+    valid = np.isfinite(sampled)
+    span = max(vmax - vmin, 1e-9)
+    normed = np.clip((np.where(valid, sampled, vmin) - vmin) / span, 0.0, 1.0)
+
+    cmap = matplotlib.colormaps.get_cmap(cmap_name)
+    rgba = (cmap(normed) * 255).astype(np.uint8)
+    alpha_val = int(np.clip(opacity, 0.0, 1.0) * 255)
+    rgba[:, :, 3] = np.where(valid, alpha_val, 0)
+
+    img = Image.fromarray(rgba)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}", [[south, west], [north, east]]
+
+
+def render_colorbar_png(cmap_name: str, vmin: float, vmax: float, label: str) -> bytes:
+    """Create a horizontal colorbar PNG matching the map overlay."""
+    fig, ax = plt.subplots(figsize=(7.5, 0.7), dpi=150)
+    fig.subplots_adjust(bottom=0.52, top=0.88, left=0.04, right=0.96)
+    norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+    cb = matplotlib.colorbar.ColorbarBase(
+        ax,
+        cmap=matplotlib.colormaps.get_cmap(cmap_name),
+        norm=norm,
+        orientation="horizontal",
+    )
+    cb.set_label(label, fontsize=9)
+    cb.ax.tick_params(labelsize=8)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", transparent=False, facecolor="white")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def add_current_arrows(
+    m: folium.Map,
+    lat: np.ndarray,
+    lon: np.ndarray,
+    uo: np.ndarray,
+    vo: np.ndarray,
+    stride: int = 3,
+) -> None:
+    """Add directional SVG vector arrows for surface currents on a subsampled grid."""
+    fg = folium.FeatureGroup(name="Current Direction Arrows")
+    for i in range(0, len(lat), stride):
+        for j in range(0, len(lon), stride):
+            u = float(uo[i, j])
+            v = float(vo[i, j])
+            if not (np.isfinite(u) and np.isfinite(v)):
+                continue
+            speed = float(np.hypot(u, v))
+            if speed < 1e-4:
+                continue
+            # Oceanographic angle: 0° = North (up), clockwise = East
+            bearing_deg = (np.degrees(np.arctan2(u, v)) + 360.0) % 360.0
+            scale = min(1.0, max(0.55, speed / 0.35))
+            size = int(round(18 * scale))
+            svg = (
+                f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" '
+                f'style="transform: rotate({bearing_deg:.1f}deg); display:block;">'
+                '<path d="M12 2 L17 12 L13.5 12 L13.5 22 L10.5 22 L10.5 12 L7 12 Z" '
+                'fill="#0f172a" fill-opacity="0.82" stroke="#ffffff" stroke-width="1.2"/>'
+                "</svg>"
+            )
+            tooltip = (
+                f"Speed: {speed:.3f} m/s | Dir: {bearing_deg:.0f}° "
+                f"(uo={u:.3f}, vo={v:.3f})"
+            )
+            folium.Marker(
+                location=[float(lat[i]), float(lon[j])],
+                icon=folium.DivIcon(
+                    icon_size=(size, size),
+                    icon_anchor=(size // 2, size // 2),
+                    html=svg,
+                ),
+                tooltip=tooltip,
+            ).add_to(fg)
+    fg.add_to(m)
+
+
+def build_map(
+    basemap_name: str,
+    show_coastline: bool,
+    coastline_geojson: str,
+    show_facilities: bool,
+    facilities_df: pd.DataFrame,
+    var_key: str,
+    field_data: dict,
+    grid: dict,
+    opacity: float,
+    show_arrows: bool,
+    vmin: float,
+    vmax: float,
+) -> folium.Map:
+    """Assemble the interactive Folium map with the selected layers."""
+    bm = BASEMAPS[basemap_name]
+    m = folium.Map(
+        location=[27.0, 51.8],
+        zoom_start=6,
+        tiles=bm["tiles"],
+        attr=bm["attr"],
+        control_scale=True,
+    )
+    MousePosition(
+        position="bottomleft",
+        separator=" | ",
+        num_digits=3,
+        prefix="Lat / Lon:",
+    ).add_to(m)
+
+    if var_key is not None and field_data is not None:
+        meta = VARIABLE_META[var_key]
+        data_uri, bounds = render_mercator_overlay(
+            field=field_data["field"],
+            lat=grid["lat"],
+            lon=grid["lon"],
+            cmap_name=meta["cmap"],
+            vmin=vmin,
+            vmax=vmax,
+            opacity=opacity,
+        )
+        folium.raster_layers.ImageOverlay(
+            name=meta["label"],
+            image=data_uri,
+            bounds=bounds,
+            opacity=1.0,
+            interactive=False,
+            zindex=2,
+        ).add_to(m)
+
+        if var_key == "currents" and show_arrows and field_data["uo"] is not None:
+            add_current_arrows(
+                m,
+                lat=grid["lat"],
+                lon=grid["lon"],
+                uo=field_data["uo"],
+                vo=field_data["vo"],
+                stride=3,
+            )
+
+    if show_coastline:
+        line_color = "#f8fafc" if "Dark" in basemap_name or "Satellite" in basemap_name else "#1e293b"
+        folium.GeoJson(
+            coastline_geojson,
+            name="Coastline",
+            style_function=lambda _: {
+                "color": line_color,
+                "weight": 1.4,
+                "opacity": 0.9,
+            },
+        ).add_to(m)
+
+    if show_facilities and not facilities_df.empty:
+        fac_group = folium.FeatureGroup(name="Gulf Facilities")
+        for _, row in facilities_df.iterrows():
+            popup_html = (
+                f"<div style='font-family:sans-serif;font-size:12px;min-width:210px;'>"
+                f"<b>{html.escape(str(row['Name']))}</b><br>"
+                f"<b>Country:</b> {html.escape(str(row['Country']))}<br>"
+                f"<b>Production:</b> {html.escape(str(row['Production']))}<br>"
+                f"<b>Products:</b> {html.escape(str(row['Products']))}<br>"
+                f"<b>Coords:</b> {row['lat']:.3f}°N, {row['lon']:.3f}°E"
+                f"</div>"
+            )
+            folium.CircleMarker(
+                location=[float(row["lat"]), float(row["lon"])],
+                radius=5.5,
+                color="#991b1b",
+                weight=1.5,
+                fill=True,
+                fill_color="#ef4444",
+                fill_opacity=0.9,
+                tooltip=f"{row['Name']} ({row['Country']})",
+                popup=folium.Popup(popup_html, max_width=280),
+            ).add_to(fac_group)
+        fac_group.add_to(m)
+
+    return m
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Gulf Marine Demo — CMEMS-MOD",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+
+    st.title("Gulf Marine & Coastal Facilities Demo")
+    st.caption(
+        "Interactive demo displaying Base Map, Coastline, Gulf Facilities, and individual "
+        "CMEMS-MOD surface ocean variables (50 hourly frames: 2026-11-01 to 2026-11-03 UTC)."
+    )
+
+    missing = [p for p in (COASTLINE_PATH, FACILITIES_PATH, CMEMS_MOD_PATH) if not p.exists()]
+    if missing:
+        st.error(
+            "Missing required data file(s):\n" + "\n".join(f"- `{p}`" for p in missing)
+        )
+        st.stop()
+
+    coastline_geojson = load_coastline_geojson(str(COASTLINE_PATH))
+    facilities_df = load_facilities(str(FACILITIES_PATH))
+    grid = load_cmems_grid(str(CMEMS_MOD_PATH))
+
+    with st.sidebar:
+        st.header("Map Layers")
+        basemap_name = st.selectbox("Base Map", list(BASEMAPS.keys()), index=0)
+        show_coastline = st.checkbox("Show Coastline", value=True)
+        show_facilities = st.checkbox("Show Facilities", value=True)
+
+        if show_facilities:
+            countries = sorted(facilities_df["Country"].unique().tolist())
+            selected_countries = st.multiselect(
+                "Filter Facilities by Country",
+                options=countries,
+                default=countries,
+            )
+            filtered_facilities = facilities_df[
+                facilities_df["Country"].isin(selected_countries)
+            ]
+        else:
+            filtered_facilities = facilities_df.iloc[0:0]
+
+        st.divider()
+        st.header("CMEMS-MOD Variable")
+        selected_label = st.radio(
+            "Select one variable to display:",
+            list(VARIABLE_OPTIONS.keys()),
+            index=1,
+        )
+        var_key = VARIABLE_OPTIONS[selected_label]
+
+        time_mode = "Single Hour"
+        frame_idx = 0
+        opacity = 0.78
+        show_arrows = True
+
+        if var_key is not None:
+            st.divider()
+            st.header("Time & Display")
+            time_mode = st.radio(
+                "Time Mode",
+                ["Single Hour", "50-Frame Mean"],
+                index=0,
+                horizontal=True,
+            )
+            if time_mode == "Single Hour":
+                frame_idx = st.slider(
+                    "Frame (0–49)",
+                    min_value=0,
+                    max_value=len(grid["timestamps"]) - 1,
+                    value=0,
+                    step=1,
+                )
+                st.caption(f"Timestamp: **{grid['timestamps'][frame_idx]}**")
+            else:
+                st.caption("Showing mean across all **50 frames**")
+
+            opacity = st.slider("Variable Opacity", 0.20, 1.00, 0.78, 0.05)
+            if var_key == "currents":
+                show_arrows = st.checkbox("Show Current Direction Arrows", value=True)
+
+    field_data = None
+    vmin = vmax = 0.0
+    if var_key is not None:
+        field_data = load_cmems_field(str(CMEMS_MOD_PATH), var_key, time_mode, frame_idx)
+        valid_vals = field_data["field"][np.isfinite(field_data["field"])]
+        if valid_vals.size > 0:
+            if var_key in ("zos", "uo", "vo"):
+                abs_max = float(np.nanpercentile(np.abs(valid_vals), 99))
+                abs_max = max(abs_max, 0.05)
+                vmin, vmax = -abs_max, abs_max
+            else:
+                vmin = float(np.nanmin(valid_vals))
+                vmax = float(np.nanmax(valid_vals))
+                if np.isclose(vmin, vmax):
+                    vmax = vmin + 1e-3
+
+    # Summary bar above map
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(
+        "Active Variable",
+        VARIABLE_META[var_key]["label"].split("(")[0].strip() if var_key else "None",
+    )
+    c2.metric(
+        "Time",
+        grid["timestamps"][frame_idx].replace(" UTC", "")
+        if (var_key and time_mode == "Single Hour")
+        else ("50-Frame Mean" if var_key else "—"),
+    )
+    if var_key and field_data is not None:
+        valid_vals = field_data["field"][np.isfinite(field_data["field"])]
+        units = VARIABLE_META[var_key]["units"]
+        c3.metric(
+            f"Range ({units})",
+            f"{float(np.min(valid_vals)):.2f} – {float(np.max(valid_vals)):.2f}",
+        )
+    else:
+        c3.metric("Depth", f"{grid['depth']:.2f} m")
+    c4.metric("Facilities Shown", f"{len(filtered_facilities)} / {len(facilities_df)}")
+
+    fmap = build_map(
+        basemap_name=basemap_name,
+        show_coastline=show_coastline,
+        coastline_geojson=coastline_geojson,
+        show_facilities=show_facilities,
+        facilities_df=filtered_facilities,
+        var_key=var_key,
+        field_data=field_data,
+        grid=grid,
+        opacity=opacity,
+        show_arrows=show_arrows,
+        vmin=vmin,
+        vmax=vmax,
+    )
+
+    components.html(fmap._repr_html_(), height=630, scrolling=False)
+
+    if var_key is not None:
+        meta = VARIABLE_META[var_key]
+        cb_png = render_colorbar_png(
+            meta["cmap"],
+            vmin,
+            vmax,
+            f"{meta['label']} [{meta['units']}]",
+        )
+        _, mid_col, _ = st.columns([1, 3, 1])
+        with mid_col:
+            st.image(cb_png, width="stretch")
+
+
+if __name__ == "__main__":
+    main()

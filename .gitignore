@@ -1,0 +1,27 @@
+# Oversized raw files (>100 MB GitHub limit)
+Calculation Data/cmems_mod_glo_phy_anfc_*.nc
+Geofabric Raw Data/*.osm.pbf
+Geofabric Raw Data/
+
+# Python / virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Jupyter & caches
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
