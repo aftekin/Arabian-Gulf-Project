@@ -1,6 +1,22 @@
 # Gulf Marine & Coastal Facilities — Working Demo
 
-Interactive map demo built with **Streamlit** and **Folium** showing the Gulf coastline, coastal/offshore oil & gas facilities, and individual surface ocean variables from the **CMEMS-MOD** physics dataset (`50` hourly frames, `2026-11-01` to `2026-11-03` UTC, surface depth `0.49 m`).
+Interactive map demo showing the Gulf coastline, coastal/offshore oil & gas facilities, and individual surface ocean variables from the **CMEMS-MOD** physics dataset (`50` hourly frames, `2026-11-01` to `2026-11-03` UTC, surface depth `0.49 m`).
+
+It is available in two forms:
+1. **GitHub Pages Web App (`docs/`)** — runs directly in your browser from GitHub (no Python installation required).
+2. **Local Streamlit App (`app.py`)** — reads directly from the GeoPackage and NetCDF files.
+
+## Open Directly in GitHub (GitHub Pages)
+
+1. Open your repository on GitHub: **Settings → Pages**.
+2. Under **Build and deployment**, choose:
+   - **Source**: `Deploy from a branch`
+   - **Branch**: `main`
+   - **Folder**: `/docs`
+3. Click **Save**. After ~1 minute, the live demo will open at:
+   `https://aftekin.github.io/Arabian-Gulf-Project/`
+
+*(If you ever update `cmems_mod_50frame.nc`, `coastline.gpkg`, or `gulf_facilities.gpkg`, re-run `python scripts/export_web_data.py` to refresh `docs/data/`.)*
 
 ## Features (Demo 1)
 
@@ -18,6 +34,8 @@ Interactive map demo built with **Streamlit** and **Folium** showing the Gulf co
 
 ## Project Structure
 
+- `docs/` — Static Leaflet web app (`index.html`, `.nojekyll`, `data/`) for GitHub Pages
+- `scripts/export_web_data.py` — Exports lightweight JSON/GeoJSON data from local `.gpkg`/`.nc` into `docs/data/`
 - `app.py` — Streamlit + Folium interactive map application
 - `requirements.txt` — Python dependencies
 - `Areas Lines Points/` — Gulf vector layers (`coastline.gpkg`, `gulf_facilities.gpkg`, etc.)
@@ -28,7 +46,7 @@ Interactive map demo built with **Streamlit** and **Folium** showing the Gulf co
 
 > **Note on large raw files:** Files larger than GitHub's `100 MiB` limit (such as the full month `cmems_mod_glo_phy_anfc_*.nc` file and `Geofabric Raw Data/*.osm.pbf`) are excluded via `.gitignore`.
 
-## How to Run Locally
+## How to Run Locally (Streamlit)
 
 1. Install dependencies (if not already installed):
    ```bash
@@ -39,13 +57,3 @@ Interactive map demo built with **Streamlit** and **Folium** showing the Gulf co
    streamlit run app.py
    ```
 3. Open the local URL shown in the terminal (usually `http://localhost:8501`).
-
-## How to Push to GitHub
-
-1. Create a new empty repository on GitHub (do **not** initialize with README/gitignore on GitHub).
-2. In this project folder, connect your remote and push:
-   ```bash
-   git remote add origin https://github.com/<your-username>/<your-repo>.git
-   git branch -M main
-   git push -u origin main
-   ```
