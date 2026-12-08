@@ -31,6 +31,7 @@ It is available in two forms:
   - `Sea Surface Height` (`zos`, m)
   - Individual velocity components (`uo`, `vo`)
 - **Time Control**: Step through any of the `50` hourly frames or view the `50`-frame mean.
+- **Oil Spill Tracking (Separate Module)**: Hidden when the map opens; click **Start Spill Tracking** in the sidebar to simulate hourly drift (`Spill = Current + 0.03 × Wind`) using `cmems_mod_50frame.nc` and `cmems_obs_50frame.nc` (ported from `Python/spill_tracker.py`), inspect hourly positions, and download the trajectory CSV.
 
 ## Project Structure
 

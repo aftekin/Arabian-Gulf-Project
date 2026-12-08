@@ -12,6 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 COASTLINE_PATH = BASE_DIR / "Areas Lines Points" / "coastline.gpkg"
 FACILITIES_PATH = BASE_DIR / "Areas Lines Points" / "gulf_facilities.gpkg"
 CMEMS_MOD_PATH = BASE_DIR / "Calculation Data" / "cmems_mod_50frame.nc"
+CMEMS_WIND_PATH = BASE_DIR / "Calculation Data" / "cmems_obs_50frame.nc"
 OUT_DIR = BASE_DIR / "docs" / "data"
 
 
@@ -124,11 +125,51 @@ def export_cmems_mod() -> None:
             print(f"Wrote {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
 
 
+def export_wind() -> None:
+    """Export 50-frame wind (eastward_wind, northward_wind) from cmems_obs_50frame.nc."""
+    with h5py.File(CMEMS_WIND_PATH, "r") as f:
+        lat = [round(float(x), 6) for x in f["latitude"][:]]
+        lon = [round(float(x), 6) for x in f["longitude"][:]]
+
+        def decode_var(ds) -> np.ndarray:
+            raw = ds[:]
+            sf = float(ds.attrs.get("scale_factor", [1.0])[0])
+            ao = float(ds.attrs.get("add_offset", [0.0])[0])
+            fv = ds.attrs.get("_FillValue", [None])[0]
+            arr = raw.astype(np.float32)
+            if fv is not None:
+                arr[raw == fv] = np.nan
+            return arr * sf + ao
+
+        wu = decode_var(f["eastward_wind"])
+        wv = decode_var(f["northward_wind"])
+
+    def pack_frames(arr: np.ndarray) -> list:
+        frames = []
+        for t in range(arr.shape[0]):
+            flat = arr[t].ravel()
+            frames.append([None if not np.isfinite(v) else round(float(v), 2) for v in flat])
+        return frames
+
+    payload = {
+        "lat": lat,
+        "lon": lon,
+        "n_lat": len(lat),
+        "n_lon": len(lon),
+        "wu_frames": pack_frames(wu),
+        "wv_frames": pack_frames(wv),
+    }
+    out_path = OUT_DIR / "wind.json"
+    out_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    print(f"Wrote {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     export_coastline()
     export_facilities()
     export_cmems_mod()
+    export_wind()
 
 
 if __name__ == "__main__":

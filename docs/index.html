@@ -74,17 +74,57 @@
       margin-bottom: 6px;
       cursor: pointer;
     }
-    select, input[type="range"] {
+    select, input[type="range"], input[type="text"], input[type="number"] {
       width: 100%;
       margin-top: 4px;
       margin-bottom: 6px;
     }
-    select {
+    select, input[type="text"], input[type="number"] {
       padding: 6px 8px;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: #fff;
-      font-size: 0.86rem;
+      font-size: 0.85rem;
+    }
+    .input-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .btn {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: #ea580c;
+      border-color: #c2410c;
+      color: #fff;
+    }
+    .btn-primary:hover { background: #c2410c; }
+    .btn-secondary {
+      background: #f1f5f9;
+      color: var(--text);
+    }
+    .btn-secondary:hover { background: #e2e8f0; }
+    #spill-summary {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      display: none;
     }
     .radio-group {
       display: flex;
@@ -270,6 +310,42 @@
         <input type="checkbox" id="toggle-arrows" checked /> Show Current Direction Arrows
       </label>
     </div>
+
+    <div class="section" id="spill-section">
+      <h2>Oil Spill Tracking</h2>
+      <p class="small-note">
+        Separate module (<code>Spill = Current + 0.03 × Wind</code>). Hidden until started.
+      </p>
+      <label class="small-note" for="spill-name">Location Name</label>
+      <input type="text" id="spill-name" value="Dubai_Coast" />
+      <div class="input-row">
+        <div>
+          <label class="small-note" for="spill-lat">Start Lat (°N)</label>
+          <input type="number" id="spill-lat" value="25.77" min="23" max="31" step="0.05" />
+        </div>
+        <div>
+          <label class="small-note" for="spill-lon">Start Lon (°E)</label>
+          <input type="number" id="spill-lon" value="55.59" min="47" max="57" step="0.05" />
+        </div>
+      </div>
+      <label class="ctrl">
+        <input type="checkbox" id="toggle-pick-spill" /> Click map to set start point
+      </label>
+      <label class="small-note" for="spill-frame">
+        Start Frame: <strong id="spill-frame-label">0</strong> / 48
+      </label>
+      <input type="range" id="spill-frame" min="0" max="48" value="0" step="1" />
+      <label class="small-note" for="spill-wind-factor">Wind Drift Factor</label>
+      <input type="number" id="spill-wind-factor" value="0.03" min="0" max="0.2" step="0.005" />
+      <div class="btn-row">
+        <button type="button" id="btn-start-spill" class="btn btn-primary">Start Spill Tracking</button>
+        <button type="button" id="btn-clear-spill" class="btn btn-secondary" style="display:none;">Clear</button>
+      </div>
+      <div id="spill-summary"></div>
+      <div class="btn-row" id="spill-dl-row" style="display:none;">
+        <button type="button" id="btn-dl-spill" class="btn btn-secondary">Download Trajectory CSV</button>
+      </div>
+    </div>
   </aside>
 
   <main id="main">
@@ -383,6 +459,8 @@
       grid: null,
       facilities: [],
       coastlineData: null,
+      windData: null,
+      lastSpillRows: null,
       varCache: {},
       activeVar: "currents",
       timeMode: "hour",
@@ -402,6 +480,188 @@
     let facilitiesLayer = L.layerGroup().addTo(map);
     let rasterOverlay = null;
     let arrowsLayer = L.layerGroup().addTo(map);
+    let spillLayer = L.layerGroup().addTo(map);
+
+    function nearestIdx(arr, val) {
+      let best = 0;
+      let bestDiff = Infinity;
+      for (let i = 0; i < arr.length; i++) {
+        const d = Math.abs(arr[i] - val);
+        if (d < bestDiff) {
+          bestDiff = d;
+          best = i;
+        }
+      }
+      return best;
+    }
+
+    async function getWindData() {
+      if (!state.windData) {
+        document.getElementById("loading-badge").style.display = "block";
+        try {
+          state.windData = await fetchJson("data/wind.json");
+        } finally {
+          document.getElementById("loading-badge").style.display = "none";
+        }
+      }
+      return state.windData;
+    }
+
+    function clearSpillTracking() {
+      spillLayer.clearLayers();
+      state.lastSpillRows = null;
+      document.getElementById("btn-clear-spill").style.display = "none";
+      document.getElementById("spill-summary").style.display = "none";
+      document.getElementById("spill-dl-row").style.display = "none";
+    }
+
+    async function runSpillTracking() {
+      const startName = document.getElementById("spill-name").value.trim() || "Spill_Point";
+      let lat = Number(document.getElementById("spill-lat").value);
+      let lon = Number(document.getElementById("spill-lon").value);
+      const startFrame = Number(document.getElementById("spill-frame").value);
+      const windFactor = Number(document.getElementById("spill-wind-factor").value);
+
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        alert("Please enter valid start latitude and longitude.");
+        return;
+      }
+
+      const [uoData, voData, wind] = await Promise.all([
+        getVarData("uo"),
+        getVarData("vo"),
+        getWindData()
+      ]);
+
+      const dt = 3600;
+      let cumulativeDist = 0.0;
+      let stopReason = "Completed all available frames";
+
+      const rows = [{
+        hour: 0,
+        time: state.grid.timestamps[startFrame],
+        latitude: lat,
+        longitude: lon,
+        speed_ms: 0.0,
+        direction_deg: 0.0,
+        cumulative_distance_km: 0.0
+      }];
+
+      const totalFrames = state.grid.timestamps.length;
+      for (let stepIdx = 0, tIdx = startFrame; tIdx < totalFrames - 1; stepIdx++, tIdx++) {
+        const uo2D = buildGrid2D(uoData.frames[tIdx]);
+        const vo2D = buildGrid2D(voData.frames[tIdx]);
+        const wuFrame = wind.wu_frames[tIdx];
+        const wvFrame = wind.wv_frames[tIdx];
+
+        const ci = nearestIdx(state.grid.lat, lat);
+        const cj = nearestIdx(state.grid.lon, lon);
+        const wi = nearestIdx(wind.lat, lat);
+        const wj = nearestIdx(wind.lon, lon);
+
+        const curU = uo2D[ci * state.grid.n_lon + cj];
+        const curV = vo2D[ci * state.grid.n_lon + cj];
+        const windU = wuFrame[wi * wind.n_lon + wj];
+        const windV = wvFrame[wi * wind.n_lon + wj];
+
+        if (!Number.isFinite(curU) || !Number.isFinite(curV) || windU === null || windV === null) {
+          stopReason = `Stopped at hour ${stepIdx + 1} (${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E): particle hit land or left ocean domain`;
+          break;
+        }
+
+        const spillU = curU + windFactor * windU;
+        const spillV = curV + windFactor * windV;
+        const speed = Math.hypot(spillU, spillV);
+        const direction = ((Math.atan2(spillU, spillV) * 180 / Math.PI) + 360) % 360;
+
+        const dLat = (spillV * dt) / 110540.0;
+        const dLon = (spillU * dt) / (111320.0 * Math.cos(lat * Math.PI / 180));
+        lat += dLat;
+        lon += dLon;
+        cumulativeDist += (speed * dt) / 1000.0;
+
+        rows.push({
+          hour: stepIdx + 1,
+          time: state.grid.timestamps[tIdx + 1],
+          latitude: lat,
+          longitude: lon,
+          speed_ms: Number(speed.toFixed(4)),
+          direction_deg: Number(direction.toFixed(1)),
+          cumulative_distance_km: Number(cumulativeDist.toFixed(2))
+        });
+      }
+
+      spillLayer.clearLayers();
+      const latlngs = rows.map((r) => [r.latitude, r.longitude]);
+      if (latlngs.length > 1) {
+        L.polyline(latlngs, {
+          color: "#f97316",
+          weight: 3.5,
+          opacity: 0.95
+        })
+          .bindTooltip(`Oil Spill Trajectory (${escapeHtml(startName)})`)
+          .addTo(spillLayer);
+      }
+
+      rows.forEach((r, idx) => {
+        const isStart = idx === 0;
+        const isEnd = idx === rows.length - 1;
+        const style = isStart
+          ? { radius: 7, color: "#14532d", fillColor: "#22c55e" }
+          : isEnd
+          ? { radius: 7, color: "#7c2d12", fillColor: "#ea580c" }
+          : { radius: 3.5, color: "#9a3412", fillColor: "#fb923c" };
+        const label = isStart ? "START" : isEnd ? "END" : `Hour ${r.hour}`;
+        const popup = `
+          <div style="font-family:sans-serif;font-size:12px;min-width:190px;">
+            <b>${escapeHtml(startName)} — ${label}</b><br>
+            <b>Time:</b> ${escapeHtml(r.time)}<br>
+            <b>Position:</b> ${r.latitude.toFixed(4)}°N, ${r.longitude.toFixed(4)}°E<br>
+            <b>Speed:</b> ${r.speed_ms.toFixed(4)} m/s<br>
+            <b>Direction:</b> ${r.direction_deg.toFixed(1)}°<br>
+            <b>Distance:</b> ${r.cumulative_distance_km.toFixed(2)} km
+          </div>
+        `;
+        L.circleMarker([r.latitude, r.longitude], {
+          radius: style.radius,
+          color: style.color,
+          weight: 1.5,
+          fillColor: style.fillColor,
+          fillOpacity: 0.95
+        })
+          .bindTooltip(`${label} | ${r.time} | ${r.cumulative_distance_km.toFixed(2)} km`)
+          .bindPopup(popup)
+          .addTo(spillLayer);
+      });
+
+      const last = rows[rows.length - 1];
+      state.lastSpillRows = { name: startName, rows };
+      document.getElementById("btn-clear-spill").style.display = "block";
+      document.getElementById("spill-dl-row").style.display = "flex";
+      const sumEl = document.getElementById("spill-summary");
+      sumEl.style.display = "block";
+      sumEl.innerHTML =
+        `<b>${escapeHtml(startName)}</b><br>` +
+        `Hours tracked: <b>${last.hour}</b> | Distance: <b>${last.cumulative_distance_km.toFixed(2)} km</b><br>` +
+        `Final: <b>${last.latitude.toFixed(4)}°N, ${last.longitude.toFixed(4)}°E</b><br>` +
+        `<span style="color:#7c2d12;">${escapeHtml(stopReason)}</span>`;
+    }
+
+    function downloadSpillCsv() {
+      if (!state.lastSpillRows) return;
+      const { name, rows } = state.lastSpillRows;
+      const header = "hour,time,latitude,longitude,speed_ms,direction_deg,cumulative_distance_km";
+      const lines = rows.map((r) =>
+        [r.hour, `"${r.time}"`, r.latitude, r.longitude, r.speed_ms, r.direction_deg, r.cumulative_distance_km].join(",")
+      );
+      const blob = new Blob([header + "\n" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `trajectory_${name}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
 
     async function fetchJson(url) {
       const resp = await fetch(url);
@@ -755,6 +1015,32 @@
       document.getElementById("toggle-arrows").addEventListener("change", (e) => {
         state.showArrows = e.target.checked;
         updateVariableLayer();
+      });
+
+      document.getElementById("spill-frame").addEventListener("input", (e) => {
+        document.getElementById("spill-frame-label").textContent = e.target.value;
+      });
+
+      document.getElementById("btn-start-spill").addEventListener("click", () => {
+        runSpillTracking().catch((err) => {
+          console.error(err);
+          alert(`Spill tracking failed: ${err.message}`);
+        });
+      });
+
+      document.getElementById("btn-clear-spill").addEventListener("click", clearSpillTracking);
+      document.getElementById("btn-dl-spill").addEventListener("click", downloadSpillCsv);
+
+      document.getElementById("toggle-pick-spill").addEventListener("change", (e) => {
+        map.getContainer().style.cursor = e.target.checked ? "crosshair" : "";
+      });
+
+      map.on("click", (e) => {
+        if (!document.getElementById("toggle-pick-spill").checked) return;
+        document.getElementById("spill-lat").value = e.latlng.lat.toFixed(4);
+        document.getElementById("spill-lon").value = e.latlng.lng.toFixed(4);
+        document.getElementById("toggle-pick-spill").checked = false;
+        map.getContainer().style.cursor = "";
       });
 
       map.on("mousemove", (e) => {
