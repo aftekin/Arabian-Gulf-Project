@@ -772,15 +772,10 @@ def main() -> None:
             "Final Position",
             f"{sdf.iloc[-1]['latitude']:.4f}°N, {sdf.iloc[-1]['longitude']:.4f}°E",
         )
-        sc4.download_button(
-            "Download Trajectory CSV",
-            data=sdf.drop(columns=["location_name"]).to_csv(index=False).encode("utf-8"),
-            file_name=f"trajectory_{sdf.iloc[0]['location_name']}.csv",
-            mime="text/csv",
-        )
+        avg_spd = float(sdf["speed_ms"].iloc[1:].mean()) if len(sdf) > 1 else 0.0
+        sc4.metric("Avg Drift Speed", f"{avg_spd:.3f} m/s")
         st.caption(st.session_state.spill_note)
-        with st.expander("View Hourly Trajectory Table"):
-            st.dataframe(sdf.drop(columns=["location_name"]), width="stretch")
+        st.dataframe(sdf.drop(columns=["location_name"]), width="stretch")
 
 
 if __name__ == "__main__":

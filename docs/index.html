@@ -241,6 +241,52 @@
       color: var(--muted);
       margin-top: 2px;
     }
+    #spill-panel {
+      display: none;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      max-height: 210px;
+      flex-direction: column;
+    }
+    #spill-panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 14px;
+      background: #fff7ed;
+      border-bottom: 1px solid #fed7aa;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #9a3412;
+    }
+    #spill-table-wrap {
+      overflow-y: auto;
+      flex: 1;
+    }
+    #spill-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.78rem;
+    }
+    #spill-table th, #spill-table td {
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    #spill-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    #spill-table tbody tr {
+      cursor: pointer;
+    }
+    #spill-table tbody tr:hover {
+      background: #fff7ed;
+    }
     @media (max-width: 820px) {
       body { flex-direction: column; height: auto; overflow: auto; }
       #sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
@@ -342,9 +388,6 @@
         <button type="button" id="btn-clear-spill" class="btn btn-secondary" style="display:none;">Clear</button>
       </div>
       <div id="spill-summary"></div>
-      <div class="btn-row" id="spill-dl-row" style="display:none;">
-        <button type="button" id="btn-dl-spill" class="btn btn-secondary">Download Trajectory CSV</button>
-      </div>
     </div>
   </aside>
 
@@ -383,6 +426,29 @@
           <span id="cb-mid"></span>
           <span id="cb-max"></span>
         </div>
+      </div>
+    </div>
+
+    <div id="spill-panel">
+      <div id="spill-panel-header">
+        <span id="spill-panel-title">Oil Spill Trajectory</span>
+        <button type="button" id="btn-toggle-spill-table" class="btn btn-secondary" style="flex:0;padding:3px 10px;font-size:0.75rem;">Hide Table</button>
+      </div>
+      <div id="spill-table-wrap">
+        <table id="spill-table">
+          <thead>
+            <tr>
+              <th>Hour</th>
+              <th>Time</th>
+              <th>Lat (°N)</th>
+              <th>Lon (°E)</th>
+              <th>Speed (m/s)</th>
+              <th>Direction (°)</th>
+              <th>Distance (km)</th>
+            </tr>
+          </thead>
+          <tbody id="spill-tbody"></tbody>
+        </table>
       </div>
     </div>
   </main>
@@ -460,7 +526,6 @@
       facilities: [],
       coastlineData: null,
       windData: null,
-      lastSpillRows: null,
       varCache: {},
       activeVar: "currents",
       timeMode: "hour",
@@ -509,10 +574,10 @@
 
     function clearSpillTracking() {
       spillLayer.clearLayers();
-      state.lastSpillRows = null;
       document.getElementById("btn-clear-spill").style.display = "none";
       document.getElementById("spill-summary").style.display = "none";
-      document.getElementById("spill-dl-row").style.display = "none";
+      document.getElementById("spill-panel").style.display = "none";
+      document.getElementById("spill-tbody").innerHTML = "";
     }
 
     async function runSpillTracking() {
@@ -603,6 +668,7 @@
           .addTo(spillLayer);
       }
 
+      const spillMarkers = [];
       rows.forEach((r, idx) => {
         const isStart = idx === 0;
         const isEnd = idx === rows.length - 1;
@@ -622,7 +688,7 @@
             <b>Distance:</b> ${r.cumulative_distance_km.toFixed(2)} km
           </div>
         `;
-        L.circleMarker([r.latitude, r.longitude], {
+        const marker = L.circleMarker([r.latitude, r.longitude], {
           radius: style.radius,
           color: style.color,
           weight: 1.5,
@@ -632,12 +698,16 @@
           .bindTooltip(`${label} | ${r.time} | ${r.cumulative_distance_km.toFixed(2)} km`)
           .bindPopup(popup)
           .addTo(spillLayer);
+        spillMarkers.push(marker);
       });
 
+      if (latlngs.length > 0) {
+        map.fitBounds(L.latLngBounds(latlngs).pad(0.6), { maxZoom: 10 });
+        spillMarkers[spillMarkers.length - 1].openPopup();
+      }
+
       const last = rows[rows.length - 1];
-      state.lastSpillRows = { name: startName, rows };
       document.getElementById("btn-clear-spill").style.display = "block";
-      document.getElementById("spill-dl-row").style.display = "flex";
       const sumEl = document.getElementById("spill-summary");
       sumEl.style.display = "block";
       sumEl.innerHTML =
@@ -645,22 +715,31 @@
         `Hours tracked: <b>${last.hour}</b> | Distance: <b>${last.cumulative_distance_km.toFixed(2)} km</b><br>` +
         `Final: <b>${last.latitude.toFixed(4)}°N, ${last.longitude.toFixed(4)}°E</b><br>` +
         `<span style="color:#7c2d12;">${escapeHtml(stopReason)}</span>`;
-    }
 
-    function downloadSpillCsv() {
-      if (!state.lastSpillRows) return;
-      const { name, rows } = state.lastSpillRows;
-      const header = "hour,time,latitude,longitude,speed_ms,direction_deg,cumulative_distance_km";
-      const lines = rows.map((r) =>
-        [r.hour, `"${r.time}"`, r.latitude, r.longitude, r.speed_ms, r.direction_deg, r.cumulative_distance_km].join(",")
-      );
-      const blob = new Blob([header + "\n" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `trajectory_${name}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      document.getElementById("spill-panel").style.display = "flex";
+      document.getElementById("spill-table-wrap").style.display = "block";
+      document.getElementById("btn-toggle-spill-table").textContent = "Hide Table";
+      document.getElementById("spill-panel-title").textContent =
+        `Oil Spill Trajectory — ${startName} (${last.hour} h, ${last.cumulative_distance_km.toFixed(2)} km) — click a row to inspect on map`;
+
+      const tbody = document.getElementById("spill-tbody");
+      tbody.innerHTML = "";
+      rows.forEach((r, idx) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td>${r.hour}</td>` +
+          `<td>${escapeHtml(r.time)}</td>` +
+          `<td>${r.latitude.toFixed(4)}</td>` +
+          `<td>${r.longitude.toFixed(4)}</td>` +
+          `<td>${r.speed_ms.toFixed(4)}</td>` +
+          `<td>${r.direction_deg.toFixed(1)}</td>` +
+          `<td>${r.cumulative_distance_km.toFixed(2)}</td>`;
+        tr.addEventListener("click", () => {
+          map.panTo([r.latitude, r.longitude]);
+          spillMarkers[idx].openPopup();
+        });
+        tbody.appendChild(tr);
+      });
     }
 
     async function fetchJson(url) {
@@ -1029,7 +1108,13 @@
       });
 
       document.getElementById("btn-clear-spill").addEventListener("click", clearSpillTracking);
-      document.getElementById("btn-dl-spill").addEventListener("click", downloadSpillCsv);
+      document.getElementById("btn-toggle-spill-table").addEventListener("click", () => {
+        const wrap = document.getElementById("spill-table-wrap");
+        const btn = document.getElementById("btn-toggle-spill-table");
+        const hidden = wrap.style.display === "none";
+        wrap.style.display = hidden ? "block" : "none";
+        btn.textContent = hidden ? "Hide Table" : "Show Table";
+      });
 
       document.getElementById("toggle-pick-spill").addEventListener("change", (e) => {
         map.getContainer().style.cursor = e.target.checked ? "crosshair" : "";
