@@ -38,11 +38,7 @@ BASEMAPS = {
     "Google Satellite": {
         "tiles": "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
         "attr": "Google",
-    },
-    "Esri Satellite": {
-        "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        "attr": "Esri",
-    },
+    }
 }
 
 VARIABLE_OPTIONS = {
@@ -62,29 +58,29 @@ VARIABLE_META = {
         "cmap": "turbo",
     },
     "thetao": {
-        "label": "Sea Surface Temperature (thetao)",
+        "label": "Sea Surface Temperature ",
         "units": "°C",
         "cmap": "turbo",
     },
     "so": {
-        "label": "Sea Surface Salinity (so)",
+        "label": "Sea Surface Salinity ",
         "units": "ppm",
-        "cmap": "viridis",
+        "cmap": "turbo",
     },
     "zos": {
-        "label": "Sea Surface Height (zos)",
+        "label": "Sea Surface Height ",
         "units": "m",
-        "cmap": "RdBu_r",
+        "cmap": "turbo",
     },
     "uo": {
-        "label": "Eastward Current Velocity (uo)",
+        "label": "Eastward Current Velocity ",
         "units": "m/s",
-        "cmap": "coolwarm",
+        "cmap": "turbo",
     },
     "vo": {
-        "label": "Northward Current Velocity (vo)",
+        "label": "Northward Current Velocity ",
         "units": "m/s",
-        "cmap": "coolwarm",
+        "cmap": "turbo",
     },
 }
 
