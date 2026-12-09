@@ -27,17 +27,17 @@ CMEMS_MOD_PATH = BASE_DIR / "Calculation Data" / "cmems_mod_50frame.nc"
 CMEMS_WIND_PATH = BASE_DIR / "Calculation Data" / "cmems_obs_50frame.nc"
 
 BASEMAPS = {
-    "CartoDB Positron (Light)": {
-        "tiles": "CartoDB positron",
-        "attr": "CartoDB",
-    },
-    "CartoDB Dark Matter": {
-        "tiles": "CartoDB dark_matter",
-        "attr": "CartoDB",
-    },
     "OpenStreetMap": {
         "tiles": "OpenStreetMap",
         "attr": "OpenStreetMap",
+    },
+    "Google Maps": {
+        "tiles": "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}",
+        "attr": "Google",
+    },
+    "Google Satellite": {
+        "tiles": "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+        "attr": "Google",
     },
     "Esri Satellite": {
         "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -68,7 +68,7 @@ VARIABLE_META = {
     },
     "so": {
         "label": "Sea Surface Salinity (so)",
-        "units": "PSU (1e-3)",
+        "units": "ppm",
         "cmap": "viridis",
     },
     "zos": {
@@ -311,18 +311,20 @@ def render_mercator_overlay(
     west = float(lon[0]) - dlon / 2.0
     east = float(lon[-1]) + dlon / 2.0
 
-    # Upsample 4x along a uniform Web Mercator y-axis so coastal cells stay sharp
-    # and match Leaflet's Mercator tile projection without north-south drift.
-    out_h = len(lat) * 4
-    out_w = len(lon) * 4
+    # Upsample 8x along a uniform Web Mercator y-axis using exact cell boundaries
+    # so coastal cells stay sharp and match Leaflet's Mercator tile projection.
+    out_h = len(lat) * 8
+    out_w = len(lon) * 8
     y_north = float(_lat_to_mercator_y(np.array([north]))[0])
     y_south = float(_lat_to_mercator_y(np.array([south]))[0])
-    y_grid = np.linspace(y_north, y_south, out_h)
+    frac_y = (np.arange(out_h) + 0.5) / out_h
+    y_grid = y_north + (y_south - y_north) * frac_y
     lat_merc = _mercator_y_to_lat(y_grid)
-    lon_grid = np.linspace(west + dlon / 8.0, east - dlon / 8.0, out_w)
+    frac_x = (np.arange(out_w) + 0.5) / out_w
+    lon_grid = west + (east - west) * frac_x
 
-    lat_idx = np.clip(np.searchsorted(lat - dlat / 2.0, lat_merc) - 1, 0, len(lat) - 1)
-    lon_idx = np.clip(np.searchsorted(lon - dlon / 2.0, lon_grid) - 1, 0, len(lon) - 1)
+    lat_idx = np.clip(np.floor((lat_merc - south) / dlat).astype(int), 0, len(lat) - 1)
+    lon_idx = np.clip(np.floor((lon_grid - west) / dlon).astype(int), 0, len(lon) - 1)
     sampled = field[np.ix_(lat_idx, lon_idx)]
 
     valid = np.isfinite(sampled)
@@ -368,8 +370,12 @@ def add_current_arrows(
     vo: np.ndarray,
     stride: int = 3,
 ) -> None:
-    """Add directional SVG vector arrows for surface currents on a subsampled grid."""
+    """Add directional SVG vector arrows scaled proportionally to current magnitude."""
     fg = folium.FeatureGroup(name="Current Direction Arrows")
+    speeds = np.hypot(uo[::stride, ::stride], vo[::stride, ::stride])
+    valid_speeds = speeds[np.isfinite(speeds)]
+    max_speed = max(float(np.max(valid_speeds)) if valid_speeds.size else 0.05, 0.05)
+
     for i in range(0, len(lat), stride):
         for j in range(0, len(lon), stride):
             u = float(uo[i, j])
@@ -381,13 +387,19 @@ def add_current_arrows(
                 continue
             # Oceanographic angle: 0° = North (up), clockwise = East
             bearing_deg = (np.degrees(np.arctan2(u, v)) + 360.0) % 360.0
-            scale = min(1.0, max(0.55, speed / 0.35))
-            size = int(round(18 * scale))
+            ratio = min(1.0, speed / max_speed)
+            len_px = int(round(9 + 29 * ratio))
+            head_w = 14
+            head_y = min(8, max(4, int(round(len_px * 0.35))))
             svg = (
-                f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" '
-                f'style="transform: rotate({bearing_deg:.1f}deg); display:block;">'
-                '<path d="M12 2 L17 12 L13.5 12 L13.5 22 L10.5 22 L10.5 12 L7 12 Z" '
-                'fill="#0f172a" fill-opacity="0.82" stroke="#ffffff" stroke-width="1.2"/>'
+                f'<svg width="{head_w}" height="{len_px}" viewBox="0 0 {head_w} {len_px}" '
+                f'style="transform: rotate({bearing_deg:.1f}deg); transform-origin: center center; display:block;">'
+                f'<line x1="7" y1="{len_px - 1}" x2="7" y2="{head_y - 1}" '
+                f'stroke="#ffffff" stroke-width="3.6" stroke-linecap="round"/>'
+                f'<line x1="7" y1="{len_px - 1}" x2="7" y2="{head_y - 1}" '
+                f'stroke="#0f172a" stroke-width="1.8" stroke-linecap="round"/>'
+                f'<polygon points="7,1 2,{head_y} 12,{head_y}" '
+                f'fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>'
                 "</svg>"
             )
             tooltip = (
@@ -397,12 +409,55 @@ def add_current_arrows(
             folium.Marker(
                 location=[float(lat[i]), float(lon[j])],
                 icon=folium.DivIcon(
-                    icon_size=(size, size),
-                    icon_anchor=(size // 2, size // 2),
+                    icon_size=(head_w, len_px),
+                    icon_anchor=(head_w // 2, len_px // 2),
                     html=svg,
                 ),
                 tooltip=tooltip,
             ).add_to(fg)
+    fg.add_to(m)
+
+
+def add_latlon_grid(m: folium.Map, dark_mode: bool = False) -> None:
+    """Draw a 1-degree latitude/longitude graticule with degree labels."""
+    fg = folium.FeatureGroup(name="Lat/Lon Grid")
+    color = "rgba(248, 250, 252, 0.45)" if dark_mode else "rgba(15, 23, 42, 0.32)"
+    label_style = (
+        "font-size:11px;font-weight:600;color:#f8fafc;background:rgba(15,23,42,0.72);"
+        if dark_mode
+        else "font-size:11px;font-weight:600;color:#0f172a;background:rgba(255,255,255,0.82);"
+    ) + "padding:1px 4px;border-radius:3px;white-space:nowrap;"
+
+    for lat_val in range(21, 34):
+        folium.PolyLine(
+            locations=[[lat_val, 44.0], [lat_val, 60.0]],
+            color=color,
+            weight=1,
+            dash_array="4 4",
+        ).add_to(fg)
+        if 22 <= lat_val <= 32:
+            folium.Marker(
+                location=[lat_val, 47.1],
+                icon=folium.DivIcon(
+                    html=f"<span style='{label_style}'>{lat_val}°N</span>"
+                ),
+            ).add_to(fg)
+
+    for lon_val in range(44, 61):
+        folium.PolyLine(
+            locations=[[21.0, lon_val], [33.0, lon_val]],
+            color=color,
+            weight=1,
+            dash_array="4 4",
+        ).add_to(fg)
+        if 46 <= lon_val <= 58:
+            folium.Marker(
+                location=[23.2, lon_val],
+                icon=folium.DivIcon(
+                    html=f"<span style='{label_style}'>{lon_val}°E</span>"
+                ),
+            ).add_to(fg)
+
     fg.add_to(m)
 
 
@@ -466,6 +521,7 @@ def build_map(
     coastline_geojson: str,
     show_facilities: bool,
     facilities_df: pd.DataFrame,
+    show_grid: bool,
     var_key: str,
     field_data: dict,
     grid: dict,
@@ -477,6 +533,7 @@ def build_map(
 ) -> folium.Map:
     """Assemble the interactive Folium map with the selected layers."""
     bm = BASEMAPS[basemap_name]
+    dark_mode = "Satellite" in basemap_name
     m = folium.Map(
         location=[27.0, 51.8],
         zoom_start=6,
@@ -485,7 +542,7 @@ def build_map(
         control_scale=True,
     )
     MousePosition(
-        position="bottomleft",
+        position="bottomright",
         separator=" | ",
         num_digits=3,
         prefix="Lat / Lon:",
@@ -507,6 +564,7 @@ def build_map(
             image=data_uri,
             bounds=bounds,
             opacity=1.0,
+            pixelated=True,
             interactive=False,
             zindex=2,
         ).add_to(m)
@@ -521,8 +579,11 @@ def build_map(
                 stride=3,
             )
 
+    if show_grid:
+        add_latlon_grid(m, dark_mode=dark_mode)
+
     if show_coastline:
-        line_color = "#f8fafc" if "Dark" in basemap_name or "Satellite" in basemap_name else "#1e293b"
+        line_color = "#f8fafc" if dark_mode else "#1e293b"
         folium.GeoJson(
             coastline_geojson,
             name="Coastline",
@@ -601,6 +662,7 @@ def main() -> None:
         basemap_name = st.selectbox("Base Map", list(BASEMAPS.keys()), index=0)
         show_coastline = st.checkbox("Show Coastline", value=True)
         show_facilities = st.checkbox("Show Facilities", value=True)
+        show_grid = st.checkbox("Show Lat/Lon Grid", value=True)
 
         if show_facilities:
             countries = sorted(facilities_df["Country"].unique().tolist())
@@ -738,6 +800,7 @@ def main() -> None:
         coastline_geojson=coastline_geojson,
         show_facilities=show_facilities,
         facilities_df=filtered_facilities,
+        show_grid=show_grid,
         var_key=var_key,
         field_data=field_data,
         grid=grid,

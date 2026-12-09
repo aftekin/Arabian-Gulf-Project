@@ -186,7 +186,7 @@
     #cursor-box {
       position: absolute;
       bottom: 12px;
-      left: 12px;
+      right: 12px;
       z-index: 1000;
       background: rgba(255, 255, 255, 0.92);
       border: 1px solid var(--border);
@@ -195,6 +195,35 @@
       font-size: 0.78rem;
       pointer-events: none;
       box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+    }
+    .leaflet-control-scale-line {
+      background: rgba(255, 255, 255, 0.92) !important;
+      border: 2px solid #0f172a !important;
+      border-top: none !important;
+      color: #0f172a !important;
+      font-weight: 600 !important;
+      font-size: 12px !important;
+      padding: 2px 6px !important;
+    }
+    .leaflet-image-layer.sharp-grid-layer {
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+    .graticule-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #0f172a;
+      background: rgba(255, 255, 255, 0.82);
+      padding: 1px 4px;
+      border-radius: 3px;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .graticule-label.dark {
+      color: #f8fafc;
+      background: rgba(15, 23, 42, 0.72);
     }
     #loading-badge {
       position: absolute;
@@ -309,14 +338,15 @@
       <h2>Map Layers</h2>
       <label class="small-note" for="basemap-select">Base Map</label>
       <select id="basemap-select">
-        <option value="positron" selected>CartoDB Positron (Light)</option>
-        <option value="dark">CartoDB Dark Matter</option>
-        <option value="osm">OpenStreetMap</option>
-        <option value="satellite">Esri Satellite</option>
+        <option value="osm" selected>OpenStreetMap</option>
+        <option value="google_maps">Google Maps</option>
+        <option value="google_sat">Google Satellite</option>
+        <option value="esri">Esri Satellite</option>
       </select>
 
       <label class="ctrl"><input type="checkbox" id="toggle-coastline" checked /> Show Coastline</label>
       <label class="ctrl"><input type="checkbox" id="toggle-facilities" checked /> Show Facilities</label>
+      <label class="ctrl"><input type="checkbox" id="toggle-grid" checked /> Show Lat/Lon Grid</label>
 
       <div id="country-filter-wrap">
         <label class="small-note" for="country-select">Facility Country Filter</label>
@@ -455,16 +485,16 @@
 
   <script>
     const BASEMAPS = {
-      positron: L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OpenStreetMap &copy; CARTO"
-      }),
-      dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OpenStreetMap &copy; CARTO"
-      }),
       osm: L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         attribution: "&copy; OpenStreetMap contributors"
       }),
-      satellite: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      google_maps: L.tileLayer("https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", {
+        attribution: "&copy; Google"
+      }),
+      google_sat: L.tileLayer("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", {
+        attribution: "&copy; Google"
+      }),
+      esri: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
         attribution: "Tiles &copy; Esri"
       })
     };
@@ -472,7 +502,7 @@
     const VAR_META = {
       currents: { label: "Surface Current Speed", units: "m/s", cmap: "turbo", symmetric: false },
       thetao:   { label: "Sea Surface Temperature", units: "°C", cmap: "turbo", symmetric: false },
-      so:       { label: "Sea Surface Salinity", units: "PSU (1e-3)", cmap: "viridis", symmetric: false },
+      so:       { label: "Sea Surface Salinity", units: "ppm", cmap: "viridis", symmetric: false },
       zos:      { label: "Sea Surface Height", units: "m", cmap: "rdbu", symmetric: true },
       uo:       { label: "Eastward Velocity", units: "m/s", cmap: "coolwarm", symmetric: true },
       vo:       { label: "Northward Velocity", units: "m/s", cmap: "coolwarm", symmetric: true }
@@ -532,20 +562,22 @@
       frameIdx: 0,
       opacity: 0.78,
       showArrows: true,
-      basemap: "positron",
+      showGrid: true,
+      basemap: "osm",
       lastField2D: null,
       lastBounds: null
     };
 
     const map = L.map("map", { center: [27.0, 51.8], zoom: 6 });
-    L.control.scale({ imperial: false }).addTo(map);
-    BASEMAPS.positron.addTo(map);
+    L.control.scale({ imperial: false, metric: true, position: "bottomleft" }).addTo(map);
+    BASEMAPS.osm.addTo(map);
 
     let coastlineLayer = null;
     let facilitiesLayer = L.layerGroup().addTo(map);
     let rasterOverlay = null;
     let arrowsLayer = L.layerGroup().addTo(map);
     let spillLayer = L.layerGroup().addTo(map);
+    let graticuleLayer = L.layerGroup().addTo(map);
 
     function nearestIdx(arr, val) {
       let best = 0;
@@ -760,14 +792,79 @@
       return state.varCache[varName];
     }
 
+    function isDarkBasemap() {
+      return state.basemap === "google_sat" || state.basemap === "esri";
+    }
+
     function updateCoastlineStyle() {
       if (!coastlineLayer) return;
-      const dark = state.basemap === "dark" || state.basemap === "satellite";
+      const dark = isDarkBasemap();
       coastlineLayer.setStyle({
         color: dark ? "#f8fafc" : "#1e293b",
         weight: 1.4,
         opacity: 0.9
       });
+    }
+
+    function formatDegLabel(val, posChar, negChar) {
+      const rounded = Math.abs(val) < 1e-6 ? 0 : val;
+      const hemi = rounded >= 0 ? posChar : negChar;
+      const absVal = Math.abs(rounded);
+      const txt = Number.isInteger(absVal) ? String(absVal) : absVal.toFixed(2).replace(/0$/, "");
+      return `${txt}°${hemi}`;
+    }
+
+    function renderLatLonGrid() {
+      graticuleLayer.clearLayers();
+      if (!state.showGrid) return;
+
+      const zoom = map.getZoom();
+      const step = zoom <= 5 ? 2 : zoom <= 7 ? 1 : zoom <= 9 ? 0.5 : 0.25;
+      const b = map.getBounds();
+      const south = Math.max(-80, Math.floor(b.getSouth() / step) * step);
+      const north = Math.min(80, Math.ceil(b.getNorth() / step) * step);
+      const west = Math.floor(b.getWest() / step) * step;
+      const east = Math.ceil(b.getEast() / step) * step;
+
+      const dark = isDarkBasemap();
+      const lineStyle = {
+        color: dark ? "rgba(248, 250, 252, 0.45)" : "rgba(15, 23, 42, 0.32)",
+        weight: 1,
+        dashArray: "4 4",
+        interactive: false
+      };
+      const labelCls = dark ? "graticule-label dark" : "graticule-label";
+
+      const labelLon = b.getWest() + (b.getEast() - b.getWest()) * 0.03;
+      const labelLat = b.getNorth() - (b.getNorth() - b.getSouth()) * 0.05;
+
+      for (let latVal = south; latVal <= north + 1e-6; latVal += step) {
+        L.polyline([[latVal, west], [latVal, east]], lineStyle).addTo(graticuleLayer);
+        if (latVal > b.getSouth() + step * 0.15 && latVal < b.getNorth() - step * 0.15) {
+          L.marker([latVal, labelLon], {
+            interactive: false,
+            icon: L.divIcon({
+              className: labelCls,
+              html: formatDegLabel(latVal, "N", "S"),
+              iconSize: null
+            })
+          }).addTo(graticuleLayer);
+        }
+      }
+
+      for (let lonVal = west; lonVal <= east + 1e-6; lonVal += step) {
+        L.polyline([[south, lonVal], [north, lonVal]], lineStyle).addTo(graticuleLayer);
+        if (lonVal > b.getWest() + step * 0.15 && lonVal < b.getEast() - step * 0.15) {
+          L.marker([labelLat, lonVal], {
+            interactive: false,
+            icon: L.divIcon({
+              className: labelCls,
+              html: formatDegLabel(lonVal, "E", "W"),
+              iconSize: null
+            })
+          }).addTo(graticuleLayer);
+        }
+      }
     }
 
     function renderFacilities() {
@@ -848,22 +945,22 @@
       const west = lon[0] - dlon / 2;
       const east = lon[n_lon - 1] + dlon / 2;
 
-      const outH = n_lat * 4;
-      const outW = n_lon * 4;
+      const outH = n_lat * 8;
+      const outW = n_lon * 8;
       const yNorth = latToMercY(north);
       const ySouth = latToMercY(south);
 
       const latIdx = new Int16Array(outH);
       for (let r = 0; r < outH; r++) {
-        const y = yNorth + (ySouth - yNorth) * (r / (outH - 1));
+        const y = yNorth + (ySouth - yNorth) * ((r + 0.5) / outH);
         const lm = mercYToLat(y);
-        const idx = Math.max(0, Math.min(n_lat - 1, Math.round((lm - lat[0]) / dlat)));
+        const idx = Math.max(0, Math.min(n_lat - 1, Math.floor((lm - south) / dlat)));
         latIdx[r] = idx;
       }
       const lonIdx = new Int16Array(outW);
       for (let c = 0; c < outW; c++) {
-        const ln = west + dlon / 8 + (east - west - dlon / 4) * (c / (outW - 1));
-        const idx = Math.max(0, Math.min(n_lon - 1, Math.round((ln - lon[0]) / dlon)));
+        const ln = west + (east - west) * ((c + 0.5) / outW);
+        const idx = Math.max(0, Math.min(n_lon - 1, Math.floor((ln - west) / dlon)));
         lonIdx[c] = idx;
       }
 
@@ -871,6 +968,7 @@
       canvas.width = outW;
       canvas.height = outH;
       const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
       const img = ctx.createImageData(outW, outH);
       const data = img.data;
       const span = Math.max(vmax - vmin, 1e-9);
@@ -900,6 +998,7 @@
       }
       rasterOverlay = L.imageOverlay(canvas.toDataURL("image/png"), bounds, {
         interactive: false,
+        className: "sharp-grid-layer",
         zIndex: 200
       }).addTo(map);
       if (coastlineLayer) coastlineLayer.bringToFront();
@@ -912,6 +1011,19 @@
       if (!state.showArrows) return;
       const { lat, lon, n_lat, n_lon } = state.grid;
       const stride = 3;
+
+      let maxSpeed = 0.05;
+      for (let i = 0; i < n_lat; i += stride) {
+        for (let j = 0; j < n_lon; j += stride) {
+          const u = uo2D[i * n_lon + j];
+          const v = vo2D[i * n_lon + j];
+          if (Number.isFinite(u) && Number.isFinite(v)) {
+            const s = Math.hypot(u, v);
+            if (s > maxSpeed) maxSpeed = s;
+          }
+        }
+      }
+
       for (let i = 0; i < n_lat; i += stride) {
         for (let j = 0; j < n_lon; j += stride) {
           const u = uo2D[i * n_lon + j];
@@ -920,14 +1032,22 @@
           const speed = Math.hypot(u, v);
           if (speed < 1e-4) continue;
           const bearing = (Math.atan2(u, v) * 180 / Math.PI + 360) % 360;
-          const scale = Math.min(1.0, Math.max(0.55, speed / 0.35));
-          const size = Math.round(18 * scale);
-          const svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="transform:rotate(${bearing.toFixed(1)}deg);display:block;"><path d="M12 2 L17 12 L13.5 12 L13.5 22 L10.5 22 L10.5 12 L7 12 Z" fill="#0f172a" fill-opacity="0.82" stroke="#ffffff" stroke-width="1.2"/></svg>`;
+          const ratio = Math.min(1.0, speed / maxSpeed);
+          const len = Math.round(9 + 29 * ratio);
+          const headW = 14;
+          const headY = Math.min(8, Math.max(4, Math.round(len * 0.35)));
+          const svg =
+            `<svg width="${headW}" height="${len}" viewBox="0 0 ${headW} ${len}" ` +
+            `style="transform:rotate(${bearing.toFixed(1)}deg);transform-origin:center center;display:block;">` +
+            `<line x1="7" y1="${len - 1}" x2="7" y2="${headY - 1}" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round"/>` +
+            `<line x1="7" y1="${len - 1}" x2="7" y2="${headY - 1}" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round"/>` +
+            `<polygon points="7,1 2,${headY} 12,${headY}" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>` +
+            `</svg>`;
           L.marker([lat[i], lon[j]], {
             icon: L.divIcon({
               className: "",
-              iconSize: [size, size],
-              iconAnchor: [size / 2, size / 2],
+              iconSize: [headW, len],
+              iconAnchor: [headW / 2, len / 2],
               html: svg
             })
           })
@@ -1043,13 +1163,17 @@
       }).addTo(map);
 
       renderFacilities();
+      renderLatLonGrid();
       await updateVariableLayer();
+
+      map.on("moveend zoomend", renderLatLonGrid);
 
       document.getElementById("basemap-select").addEventListener("change", (e) => {
         map.removeLayer(BASEMAPS[state.basemap]);
         state.basemap = e.target.value;
         BASEMAPS[state.basemap].addTo(map);
         updateCoastlineStyle();
+        renderLatLonGrid();
       });
 
       document.getElementById("toggle-coastline").addEventListener("change", (e) => {
@@ -1061,6 +1185,11 @@
       document.getElementById("toggle-facilities").addEventListener("change", (e) => {
         document.getElementById("country-filter-wrap").style.display = e.target.checked ? "block" : "none";
         renderFacilities();
+      });
+
+      document.getElementById("toggle-grid").addEventListener("change", (e) => {
+        state.showGrid = e.target.checked;
+        renderLatLonGrid();
       });
 
       document.getElementById("country-select").addEventListener("change", renderFacilities);

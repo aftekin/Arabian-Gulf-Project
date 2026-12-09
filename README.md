@@ -20,14 +20,15 @@ It is available in two forms:
 
 ## Features (Demo 1)
 
-- **Base Map**: Switch between CartoDB Positron, CartoDB Dark Matter, OpenStreetMap, and Esri Satellite.
+- **Base Map**: Switch between OpenStreetMap (default), Google Maps, Google Satellite, and Esri Satellite, with a metric scale bar at the bottom.
 - **Coastline (`Areas Lines Points/coastline.gpkg`)**: Toggleable Gulf coastline overlay.
+- **Lat/Lon Grid**: Toggleable latitude/longitude graticule with degree labels.
 - **Facilities (`Areas Lines Points/gulf_facilities.gpkg`)**: Toggleable facility markers with country filtering and click popups (name, country, production, products, coordinates).
-- **CMEMS-MOD Variables (`Calculation Data/cmems_mod_50frame.nc`)**: Single-variable selector so each variable is viewed separately:
+- **CMEMS-MOD Variables (`Calculation Data/cmems_mod_50frame.nc`)**: Single-variable selector so each variable is viewed separately with sharp grid cells:
   - `None` (base map, coastline, and facilities only)
-  - `Currents` (`uo` + `vo` speed heatmap & directional arrows)
+  - `Currents` (`uo` + `vo` speed heatmap & magnitude-proportional directional arrows)
   - `Temperature` (`thetao`, °C)
-  - `Salinity` (`so`, PSU)
+  - `Salinity` (`so`, ppm)
   - `Sea Surface Height` (`zos`, m)
   - Individual velocity components (`uo`, `vo`)
 - **Time Control**: Step through any of the `50` hourly frames or view the `50`-frame mean.
