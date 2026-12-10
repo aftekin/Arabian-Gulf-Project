@@ -1,7 +1,13 @@
 # Oversized raw files (>100 MB GitHub limit)
 Calculation Data/cmems_mod_glo_phy_anfc_*.nc
+Calculation Data/*.pdf
 Geofabric Raw Data/*.osm.pbf
 Geofabric Raw Data/
+
+# Folders and files I dont want to be followed
+Literature/
+Gulf Project.qgz
+Python/
 
 # Python / virtual environments
 __pycache__/
