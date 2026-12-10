@@ -6,8 +6,11 @@ Geofabric Raw Data/
 
 # Folders and files I dont want to be followed
 Literature/
+Literature/*.pdf
 Gulf Project.qgz
 Python/
+Python/*
+Python/Education Notebooks/*
 
 # Python / virtual environments
 __pycache__/
